@@ -1,0 +1,77 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    function isNotBlocked() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.blocked != true;
+    }
+
+    // ---------------- users ----------------
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(uid);
+      // A user may only edit their own name; role/blocked can only be
+      // changed by an admin.
+      allow update: if isOwner(uid) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.blocked == resource.data.blocked
+        || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- categories ----------------
+    match /categories/{catId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------------- apps ----------------
+    match /apps/{appId} {
+      // Public can read only approved apps; owner/admin can read any status.
+      allow read: if resource.data.status == 'approved'
+        || (isSignedIn() && (resource.data.developerId == request.auth.uid || isAdmin()));
+
+      // Only a signed-in, non-blocked user can create an app, and it must
+      // start as 'pending' and be attributed to themselves.
+      allow create: if isSignedIn() && isNotBlocked() &&
+        request.resource.data.developerId == request.auth.uid &&
+        request.resource.data.status == 'pending';
+
+      // Owner can edit their own app's content but cannot change
+      // developerId or self-approve. Admin can change anything
+      // (including status: approve / reject) and can delete.
+      allow update: if isAdmin() ||
+        (isSignedIn() && resource.data.developerId == request.auth.uid &&
+         request.resource.data.developerId == resource.data.developerId &&
+         request.resource.data.status == resource.data.status);
+
+      allow delete: if isAdmin();
+
+      match /versions/{versionId} {
+        allow read: if true;
+        allow create: if isSignedIn() &&
+          get(/databases/$(database)/documents/apps/$(appId)).data.developerId == request.auth.uid;
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // ---------------- reports ----------------
+    match /reports/{reportId} {
+      allow create: if isSignedIn();
+      allow read, update, delete: if isAdmin();
+    }
+  }
+}

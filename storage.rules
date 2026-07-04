@@ -1,0 +1,44 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isNotBlocked() {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.blocked != true;
+    }
+
+    // Temporary holding area used while a NEW app is being filled out
+    // (before the Firestore app document / appId exists yet).
+    match /uploads/tmp/{uid}_{rest=**} {
+      allow read: if true;
+      allow write: if isSignedIn() && isNotBlocked() && request.auth.uid == uid &&
+        request.resource.size < 350 * 1024 * 1024;
+    }
+
+    // Icons, screenshots and APK versions that belong to an already
+    // created app. Anyone can read (needed for public download links);
+    // only a signed-in, non-blocked user can write (ownership of the
+    // specific app is additionally enforced by the app only ever writing
+    // to its own appId folder — pair this with Firestore rules for the
+    // authoritative ownership check).
+    function isAppOwnerOrAdmin(appId) {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/apps/$(appId)) &&
+        (
+          firestore.get(/databases/(default)/documents/apps/$(appId)).data.developerId == request.auth.uid ||
+          (firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+           firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin')
+        );
+    }
+
+    match /apps/{appId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAppOwnerOrAdmin(appId) && isNotBlocked() &&
+        request.resource.size < 350 * 1024 * 1024;
+    }
+  }
+}
